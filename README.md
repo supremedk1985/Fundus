@@ -26,7 +26,7 @@ only to the server address you enter. There is no account with the developer and
   to fetch; keep it as a project
 - **Shop links**: share a product link from a shop app, the server reads title, photo and details
 - **Optimize photos**: new photos are cropped and colour-corrected automatically; removing the background stays a manual
-  step per photo — all computed locally (ISNet model, no cloud)
+  step per photo — all computed locally (ISNet model, no cloud; the telemetry of the ONNX runtime is switched off)
 
 ## Setup (Docker)
 
@@ -47,16 +47,30 @@ In the app, enter the server address (for example `192.168.1.20:8095` at home) a
 
 Put the server behind a reverse proxy with HTTPS (Caddy, Traefik, nginx, or a tunnel such as Tailscale) and enter
 that address in the app, e.g. `https://fundus.example.com`. Every endpoint except `/api/gesundheit` and `/api/anmelden`
-requires the token you get when signing in; after five wrong passwords from one address the server pauses for 15 minutes.
+requires the token you get when signing in; a sign-in stays valid for 90 days after its last use.
 Plain `http://` is fine on your own Wi-Fi; over the internet always use HTTPS — the app warns you otherwise.
 
-Example `Caddyfile`:
+After five wrong passwords from one address, **that address** has to wait five minutes (twice as long after every
+further wrong attempt). Nobody else is locked out, so a stranger guessing passwords cannot keep you from signing in.
+
+For this the server has to know who is asking. Behind a reverse proxy every request arrives from the proxy's own
+address, and the real one is in `X-Forwarded-For`. The server believes that header **only** when the proxy marks the
+request with `X-Von-Aussen` ("from outside") — otherwise anyone on your network could invent an address and get fresh
+attempts. So let your proxy set both. Without the mark, everybody who comes through the proxy counts as one address
+and shares one pause.
+
+Example `Caddyfile` (Caddy sets `X-Forwarded-For` itself):
 
 ```
 fundus.example.com {
-    reverse_proxy 127.0.0.1:8095
+    reverse_proxy 127.0.0.1:8095 {
+        header_up X-Von-Aussen 1
+    }
 }
 ```
+
+nginx: `proxy_set_header X-Von-Aussen 1;` and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`
+(the server uses the last entry, the one your proxy appended).
 
 ### Image recognition
 
@@ -78,6 +92,24 @@ server use `sqlite3 data/fundus.sqlite3 ".backup backup.sqlite3"`.
 
 Update: `git pull && docker compose up -d --build`. The database is migrated automatically on start.
 
+Updating from a version before December 2026: sign-ins used to be valid forever and now expire after 90 days without
+use — existing ones start their 90 days at the update, no device is signed out. If you use a reverse proxy, add the
+`X-Von-Aussen` header shown above.
+
+### Running without root (optional)
+
+The container runs as root unless you say otherwise. It only writes to `/daten`, so an ordinary user is enough:
+
+```sh
+docker compose down
+sudo chown -R 1000:1000 data
+# compose.yaml: remove the "#" in front of   user: "1000:1000"
+docker compose up -d
+```
+
+If the data folder belongs to somebody else, the server does not start and says so in its log — better than
+answering "healthy" and failing on the first save.
+
 ### Settings
 
 | Variable | |
@@ -97,9 +129,15 @@ FastAPI; interactive documentation at `http://<server>:8095/docs`. Names of endp
 
 ```sh
 cd server
-docker build -t fundus-server:dev .
-docker run --rm -v "$PWD":/app -w /app fundus-server:dev python -m pytest -q
+docker build --target test -t fundus-server:test .
+docker run --rm --network none fundus-server:test
 ```
+
+The tests run in the same image as the server plus the test tools from `requirements-dev.txt` (the image of the
+server itself contains none), as an ordinary user, each with a fresh database in a throw-away folder; they need no
+network. All packages are pinned in `requirements.txt`, including indirect ones, and the base image by its digest.
+`hauszugang.py` (who is asking, sign-in brake, sign-in lifetime, request size) is shared with other services of the
+author and kept identical there.
 
 ## License
 
@@ -127,7 +165,10 @@ docker compose up -d --build
 ```
 
 In der App die Adresse (zuhause z. B. `192.168.1.20:8095`) und das Passwort eintragen. Für unterwegs den Server hinter
-einen Reverse Proxy mit HTTPS stellen (Beispiel oben) und diese Adresse eintragen.
+einen Reverse Proxy mit HTTPS stellen (Beispiel oben) und diese Adresse eintragen. Der Proxy soll jede Anfrage mit der
+Kopfzeile `X-Von-Aussen: 1` stempeln: Nur dann glaubt der Server dem Absender in `X-Forwarded-For`, und nach fünf
+falschen Passwörtern muss genau dieser Absender warten (fünf Minuten, jede weitere Runde doppelt so lang) — niemand
+sonst wird ausgesperrt. Eine Anmeldung gilt 90 Tage ab der letzten Benutzung.
 
 **Bilderkennung:** OpenAI-Schlüssel unter <https://platform.openai.com/api-keys> anlegen und in der App unter
 **Einstellungen → Bilderkennung** (Zahnrad oben) eintragen (wird nur auf deinem Server gespeichert) oder als `OPENAI_API_KEY` in die `.env`.
@@ -140,5 +181,7 @@ dazulegen?“), Aufräumen (Doppeltes zusammenlegen, Kisten ohne Platz), Bauen, 
 farbkorrigiert — Freistellen bleibt ein Handgriff je Foto.
 
 **Sichern:** alles liegt in `./data`. **Aktualisieren:** `git pull && docker compose up -d --build`.
+**Ohne root:** `sudo chown -R 1000:1000 data`, dann in `compose.yaml` die Zeile `user: "1000:1000"` einschalten
+(Abschnitt „Running without root“ oben).
 
 Lizenz: GNU AGPL-3.0.
