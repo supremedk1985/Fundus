@@ -1,11 +1,23 @@
 """Bilder optimieren: Vorschlag, Übernehmen, Überspringen, Zahlen. Das Modell wird NIE geladen --
 ISNET.maske ist durch eine feste Maske ersetzt (ein Rechteck in der Bildmitte)."""
 import io
+import os
+import re
 import numpy as np
 import pytest
 from PIL import Image
 
 import aufbereiten
+
+
+def test_die_telemetrie_von_onnxruntime_ist_abgeschaltet_bevor_es_geladen_wird():
+    """onnxruntime meldet sich in der Vorgabe bei seinem Hersteller (04.12.2026 gesehen). Der Schalter steht, sobald
+    das Modul geladen ist -- und im Quelltext VOR jeder Stelle, die onnxruntime lädt."""
+    assert os.environ.get("ORT_DISABLE_TELEMETRY") == "1"
+    quelle = open(aufbereiten.__file__, encoding="utf-8").read()
+    schalter = quelle.index('os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")')
+    geladen = [m.start() for m in re.finditer(r"^\s*(import onnxruntime|from onnxruntime)", quelle, re.M)]
+    assert geladen and all(schalter < stelle for stelle in geladen)
 
 
 @pytest.fixture(autouse=True)

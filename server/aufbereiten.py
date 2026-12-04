@@ -14,6 +14,14 @@ Am 02.10.2026 hat eine Probe mit einem größeren Modell (BiRefNet) ohne Speiche
 from __future__ import annotations
 import os, threading, time
 
+# „Keine Cloud“ gilt auch für das Werkzeug: onnxruntime bringt eine Telemetrie mit, die in der Vorgabe AN ist.
+# Gesehen am 04.12.2026 (Fassungen 1.30.0 und 1.32.0): Nach dem Laden des Modells legt es unter
+# ~/.cache/Microsoft/DeveloperTools/.onnxruntime eine Gerätekennung ab und sucht den Weg zu
+# mobile.events.data.microsoft.com. Fotos gehen dabei nicht hinaus -- aber dieser Server meldet von sich aus
+# niemandem etwas. Der Schalter muss stehen, BEVOR onnxruntime geladen wird (das geschieht unten, erst beim ersten
+# Freistellen). Geprüft mit strace bei getrenntem Netz: mit dem Schalter kein Verbindungsversuch und keine Datei.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+
 import cv2
 import numpy as np
 
