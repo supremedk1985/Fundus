@@ -1,0 +1,9 @@
+# Nur für die Tests -- steckt im Prüf-Abbild (Dockerfile, Abschnitt „test“), nicht im Abbild des Dienstes.
+-r requirements.txt
+
+pytest==9.2.0
+
+# --- davon mitgezogen
+iniconfig==2.3.1
+pluggy==1.7.0
+pygments==2.21.0
