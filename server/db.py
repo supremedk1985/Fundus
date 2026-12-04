@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS nutzung (
   id INTEGER PRIMARY KEY AUTOINCREMENT, wann TEXT NOT NULL, modell TEXT NOT NULL,
   tokens_ein INTEGER NOT NULL DEFAULT 0, tokens_aus INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL
 );
+-- Seit 04.12.2026 unbenutzt: Die Anmeldebremse lebt im Arbeitsspeicher (hauszugang.py). Die Tabelle bleibt, damit
+-- eine ältere Fassung des Servers mit derselben Datenbank weiterläuft.
 CREATE TABLE IF NOT EXISTS fehlversuche (schluessel TEXT NOT NULL, wann REAL NOT NULL);
 -- Bilder optimieren (02.10.2026): je ORIGINALFOTO, ob es aufbereitet (neu = das aufbereitete Foto)
 -- oder übersprungen wurde, und mit welchen Einstellungen -- damit „Anpassen" später dort weitermacht.
@@ -179,6 +181,13 @@ def einrichten(erstpasswort: str | None) -> None:
                  sicherheit TEXT NOT NULL DEFAULT '', stand TEXT NOT NULL, am TEXT NOT NULL)""")
     # Einstellungen, die man in der App ändern kann (01.11.2026): der OpenAI-Schlüssel und das Modell.
     V.execute("CREATE TABLE IF NOT EXISTS einstellungen (schluessel TEXT PRIMARY KEY, wert TEXT NOT NULL)")
+    # Anmeldungen gelten seit 04.12.2026 90 Tage ab der letzten Benutzung (hauszugang.py); vorher liefen sie nie ab.
+    # Beim ERSTEN Start mit dieser Regel zählt jede vorhandene Anmeldung als „heute zuletzt benutzt“ -- sonst flöge
+    # ein Gerät hinaus, das länger nicht benutzt wurde, obwohl ihm nie jemand ein Ablaufdatum genannt hat. Der
+    # Merker sorgt dafür, dass das genau einmal geschieht (er wird mit dem Umzug zusammen festgeschrieben).
+    if not einstellung("anmeldungen_gleitend_seit"):
+        V.execute("UPDATE anmeldungen SET zuletzt=?", (jetzt_iso(),))
+        V.execute("INSERT INTO einstellungen (schluessel, wert) VALUES ('anmeldungen_gleitend_seit', ?)", (jetzt_iso(),))
     if erstpasswort and not V.execute("SELECT 1 FROM konto").fetchone():
         V.execute("INSERT INTO konto (id, passwort) VALUES (1, ?)", (streuwert(erstpasswort),))
     V.commit()

@@ -23,6 +23,9 @@ def client(monkeypatch):
     monkeypatch.delenv("DEMO", raising=False)
     from fastapi.testclient import TestClient
     import app as servermodul
+    # Die Anmeldebremse lebt im Arbeitsspeicher des Moduls (seit 04.12.2026, vorher in der Datenbank) -- ohne das
+    # sperrten die Fehlversuche des einen Tests den nächsten aus.
+    servermodul.BREMSE.leeren()
     with TestClient(servermodul.app) as c:
         token = c.post("/api/anmelden", json={"passwort": "geheim123", "geraet": "test"}).json()["token"]
         c.headers["X-Token"] = token

@@ -5,6 +5,8 @@ services:
     image: fundus-server:local
     container_name: fundus
     restart: unless-stopped
+    # Optional: run as an ordinary user instead of root. First: sudo chown -R 1000:1000 data  (see README)
+    # user: "1000:1000"
     ports:
       - "8095:8095"
     volumes:

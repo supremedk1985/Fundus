@@ -56,8 +56,8 @@ FEST = {
     "Nur im Heimnetz": "Only on the home network",
     "Ohne Foto gibt es nichts zu erkennen": "Without a photo there is nothing to recognize",
     "Regal, Reihe und Platz müssen Zahlen sein": "Shelf, row and place must be numbers",
-    "Zu viele falsche Versuche. Bitte in einer Viertelstunde nochmal.":
-        "Too many wrong attempts. Please try again in a quarter of an hour.",
+    "Zu viele falsche Versuche. Bitte in einer Minute nochmal.":
+        "Too many wrong attempts. Please try again in one minute.",
     "aktion: raus, zurueck oder verbraucht": "aktion: raus, zurueck or verbraucht",
     "anzahl muss eine Zahl sein": "anzahl must be a number",
     "fotos muss eine Liste sein": "fotos must be a list",
@@ -95,6 +95,7 @@ FEST = {
 }
 
 MUSTER = [
+    (r"Zu viele falsche Versuche\. Bitte in (\d+) Minuten nochmal\.", r"Too many wrong attempts. Please try again in \1 minutes."),
     (r"Kiste (.+) gibt es nicht", r"Box \1 does not exist"),
     (r"Reihe (\d+): Plätze und Höhe müssen Zahlen sein", r"Row \1: places and height must be numbers"),
     (r"Reihe (\d+): 1–6 Plätze nebeneinander, 1–4 Kisten übereinander",

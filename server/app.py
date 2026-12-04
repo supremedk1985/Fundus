@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from PIL import Image, ImageOps
 
-import aufbereiten, db, erkennung, etikett, produktlink, suche, texte
+import aufbereiten, db, erkennung, etikett, hauszugang, produktlink, suche, texte
 from db import V
 
 app = FastAPI(title="Fundus")
@@ -34,6 +34,9 @@ if HAUS:
     from fastapi.middleware.cors import CORSMiddleware
     app.add_middleware(CORSMiddleware, allow_origin_regex=r"https?://(192\.168\.178\.\d{1,3}|localhost|127\.0\.0\.1)(:\d+)?",
                        allow_methods=["GET", "POST"], allow_headers=["Content-Type"], allow_credentials=False)
+# Die Anmeldung nimmt nur ein paar Kilobyte an (04.12.2026): Ihren Körper liest der Server, bevor irgendetwas
+# geprüft ist -- auch von jemandem, der das Passwort nicht kennt.
+app.add_middleware(hauszugang.Koerpergrenze, wege={"/api/anmelden": hauszugang.ANMELDUNG_HOECHSTENS})
 
 
 @app.middleware("http")
@@ -55,10 +58,16 @@ async def meldung_in_der_sprache_der_app(request: Request, f: StarletteHTTPExcep
     return JSONResponse({"detail": detail}, status_code=f.status_code, headers=getattr(f, "headers", None))
 
 GRUNDFLAECHEN = [(600, 400), (400, 300), (300, 200)]
+# Wohin der Dienst außer der Datenbank und den Fotos schreibt -- alles unter dem Datenordner.
+DATEN_ORDNER = ("masken", "vorschlaege", "sicherungen")
 
 
 @app.on_event("startup")
 def start() -> None:
+    # Der Dienst muss nicht als root laufen (seit 04.12.2026). Gehört der Datenordner dem Falschen, soll er gar nicht
+    # erst starten -- sonst wäre die Lebensprobe grün und erst das Speichern scheiterte (hauszugang.schreibprobe).
+    # Vor dem Einrichten, damit die Meldung sagt, was fehlt; ein leerer Datenordner besteht die Probe.
+    hauszugang.schreibprobe(V, db.DATEN, db.FOTOS, *(os.path.join(db.DATEN, n) for n in DATEN_ORDNER))
     db.einrichten(os.environ.get("PASSWORT"))
     verwaiste_fotos_wegraeumen()
     alte_vorschlaege_wegraeumen()
@@ -66,43 +75,40 @@ def start() -> None:
 
 # ---------------------------------------------------------------- Anmeldung
 
-BREMSE_VERSUCHE, BREMSE_SEKUNDEN = 5, 15 * 60
-
-
-def _absender(request: Request) -> str:
-    weiter = request.headers.get("x-forwarded-for", "")
-    return (weiter.split(",")[0].strip() if weiter else "") or (request.client.host if request.client else "?")
+# Bremse und Gültigkeit der Anmeldung kommen seit 04.12.2026 aus dem gemeinsamen Baustein hauszugang.py (derselbe
+# wie bei MachIchGleich). Vorher gab es hier eine zweite Bremse über ALLE Absender: 20 Fehlversuche in 15 Minuten
+# sperrten das Konto für jeden -- auslösen konnte das jeder von außen, getroffen hat es die, die hineindürfen.
+# Sie war die Antwort darauf, dass man sich mit einer selbst gesetzten Kopfzeile X-Forwarded-For frische Versuche
+# holen konnte (Durchsicht 03.10.2026); das verhindert jetzt hauszugang.absender(): Der Kopfzeile wird nur geglaubt,
+# wenn der Reverse Proxy die Anfrage als „von außen“ gestempelt hat.
+# Fünf Fehlversuche, dann fünf Minuten Pause, jede weitere Runde doppelt so lang -- je ABSENDER.
+BREMSE = hauszugang.Anmeldebremse()
+KONTO = "konto"        # es gibt genau eines
 
 
 def angemeldet(x_token: str | None) -> None:
+    """Gilt die Anmeldung? Seit 04.12.2026 90 Tage ab der letzten Benutzung (vorher für immer), und der Zeitstempel
+    wird höchstens stündlich nachgeführt (vorher schrieb JEDE Anfrage in die Datenbank)."""
     if not x_token:
         raise HTTPException(401, "Nicht angemeldet")
-    z = V.execute("SELECT token FROM anmeldungen WHERE token=?", (x_token,)).fetchone()
-    if not z:
+    if not hauszugang.anmeldung_pruefen(V, x_token):
         raise HTTPException(401, "Die Anmeldung gilt nicht mehr. Bitte neu anmelden.")
-    V.execute("UPDATE anmeldungen SET zuletzt=? WHERE token=?", (db.jetzt_iso(), x_token))
-    V.commit()
 
 
 @app.post("/api/anmelden")
 def anmelden(daten: dict, request: Request):
-    schluessel = _absender(request)
-    grenze = time.time() - BREMSE_SEKUNDEN
-    V.execute("DELETE FROM fehlversuche WHERE wann < ?", (grenze,))
-    n = V.execute("SELECT COUNT(*) n FROM fehlversuche WHERE schluessel=?", (schluessel,)).fetchone()["n"]
-    # Zweite Bremse über ALLE Absender: Die Absenderadresse kommt aus X-Forwarded-For, und wer im Heimnetz
-    # direkt auf 8095 geht, kann die Kopfzeile selbst setzen und bekäme mit jedem Wert frische Versuche
-    # (Durchsicht 03.10.2026). Es gibt nur EIN Konto -- 20 Fehlversuche in 15 Minuten sperren es kurz.
-    gesamt = V.execute("SELECT COUNT(*) n FROM fehlversuche").fetchone()["n"]
-    if n >= BREMSE_VERSUCHE or gesamt >= 4 * BREMSE_VERSUCHE:
-        V.commit()
-        raise HTTPException(429, "Zu viele falsche Versuche. Bitte in einer Viertelstunde nochmal.")
+    absender = hauszugang.absender(request)
+    pause = BREMSE.gesperrt_minuten(absender, KONTO)
+    if pause == 1:
+        raise HTTPException(429, "Zu viele falsche Versuche. Bitte in einer Minute nochmal.")
+    if pause:
+        raise HTTPException(429, f"Zu viele falsche Versuche. Bitte in {pause} Minuten nochmal.")
     z = V.execute("SELECT passwort FROM konto WHERE id=1").fetchone()
     stimmt = bool(z) and secrets.compare_digest(db.streuwert(str(daten.get("passwort") or "")), z["passwort"])
     if not stimmt:
-        V.execute("INSERT INTO fehlversuche (schluessel, wann) VALUES (?, ?)", (schluessel, time.time()))
-        V.commit()
+        BREMSE.fehlversuch(absender, KONTO)
         raise HTTPException(401, "Das Passwort stimmt nicht")
+    BREMSE.erfolg(absender, KONTO)
     geraet = (str(daten.get("geraet") or "").strip()[:60]) or None
     if geraet:
         V.execute("DELETE FROM anmeldungen WHERE geraet=?", (geraet,))

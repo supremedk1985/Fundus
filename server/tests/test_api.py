@@ -29,15 +29,17 @@ def test_ohne_token_nichts(client):
 
 
 def test_falsches_passwort_und_bremse(client):
+    # Von außen: Der Reverse Proxy stempelt die Anfrage und nennt den Absender (ohne Stempel zählt die Kopfzeile
+    # seit 04.12.2026 nicht mehr, siehe test_zugang.py).
+    fremd = {"X-Von-Aussen": "1", "X-Forwarded-For": "203.0.113.9"}
     for _ in range(5):
-        assert client.post("/api/anmelden", json={"passwort": "falsch"},
-                           headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 401
+        assert client.post("/api/anmelden", json={"passwort": "falsch"}, headers=fremd).status_code == 401
     # Danach auch das RICHTIGE Passwort nicht mehr -- sonst wäre Raten nur langsamer.
-    r = client.post("/api/anmelden", json={"passwort": "geheim123"}, headers={"X-Forwarded-For": "203.0.113.9"})
+    r = client.post("/api/anmelden", json={"passwort": "geheim123"}, headers=fremd)
     assert r.status_code == 429
     # Ein anderer Absender ist davon nicht betroffen.
     assert client.post("/api/anmelden", json={"passwort": "geheim123"},
-                       headers={"X-Forwarded-For": "198.51.100.1"}).status_code == 200
+                       headers={"X-Von-Aussen": "1", "X-Forwarded-For": "198.51.100.1"}).status_code == 200
 
 
 def test_abmelden_macht_token_ungueltig(client):
