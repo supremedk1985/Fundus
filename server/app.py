@@ -143,7 +143,11 @@ def _kiste_json(z, anzahl: int | None = None) -> dict:
                              (z["raum"], z["stapel"], z["position"])).fetchone()["n"]
     if anzahl is None:
         anzahl = _anzahl_je_kiste().get(z["id"], 0)
-    return {"code": z["code"], "raum": z["raum"], "stapel": z["stapel"], "position": z["position"], "darueber": darueber,
+    inhalt = ""
+    if z["einzeln"]:
+        s = V.execute("SELECT name FROM sachen WHERE id=? AND kiste_id=?", (z["einzeln"], z["id"])).fetchone()
+        inhalt = s["name"] if s else ""     # weggeworfen oder umgeräumt: dann ist es eine gewöhnliche Kiste
+    return {"code": z["code"], "inhalt": inhalt, "sache": z["einzeln"] if inhalt else None, "raum": z["raum"], "stapel": z["stapel"], "position": z["position"], "darueber": darueber,
             "laenge": z["laenge"], "breite": z["breite"], "hoehe": z["hoehe"],
             "notiz": z["notiz"], "art": z["art"], "anzahl": anzahl, "voll": bool(z["voll"]),
             "regal": regal["id"] if regal else None, "regal_name": regal["name"] if regal else "",
@@ -286,6 +290,13 @@ def kiste_anlegen(daten: dict, x_token: str = Header(None)):
                      str(daten.get("art") or "").strip()[:40], db.jetzt_iso()))
     if stapel:
         _stapel_einreihen(cur.lastrowid, raum, stapel, int(daten.get("position") or 1))
+    # Kiste für eine einzige Sache (19.12.2026): die Sache gleich mit anlegen, ohne Foto und Erkennung
+    inhalt = _sauber(daten.get("inhalt"))[:120]
+    if inhalt:
+        jetzt = db.jetzt_iso()
+        s = V.execute("INSERT INTO sachen (kiste_id, name, woerter, angelegt_am, geaendert_am) VALUES (?,?,?,?,?)",
+                      (cur.lastrowid, inhalt, "[]", jetzt, jetzt))
+        V.execute("UPDATE kisten SET einzeln=? WHERE id=?", (s.lastrowid, cur.lastrowid))
     V.commit()
     return _kiste_json(_kiste(code))
 

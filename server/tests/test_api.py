@@ -695,3 +695,26 @@ def test_ohne_claude_bleibt_alles_wie_bisher(client, monkeypatch):
     monkeypatch.setenv("DEMO", "1")
     monkeypatch.setenv("CLAUDE_KI_SCHLUESSEL", "s")
     assert not erkennung.claude_eingerichtet()                     # der Demo-Server fragt nie Claude
+
+
+def test_kiste_mit_einer_sache(client):
+    """Kiste für eine einzige Sache (19.12.2026): „Brennholz Buche“ — anlegen, finden, umbenennen, wegwerfen."""
+    k = client.post("/api/kisten", json={"laenge": 600, "breite": 400, "hoehe": 420, "raum": "Keller",
+                                         "inhalt": "  Brennholz Buche "}).json()
+    assert k["inhalt"] == "Brennholz Buche" and k["anzahl"] == 1 and k["sache"]
+    voll = client.get(f"/api/kisten/{k['code']}").json()
+    assert [s["name"] for s in voll["sachen"]] == ["Brennholz Buche"] and voll["inhalt"] == "Brennholz Buche"
+    liste = {x["code"]: x for x in client.get("/api/kisten").json()["kisten"]}
+    assert liste[k["code"]]["inhalt"] == "Brennholz Buche"
+    # Die Suche findet die Kiste über ihre Sache
+    treffer = client.get("/api/suche", params={"q": "holz"}).json()
+    assert any(t["name"] == "Brennholz Buche" for t in treffer["treffer"])
+    # Umbenennen der Sache benennt den Inhalt mit
+    client.patch(f"/api/sachen/{k['sache']}", json={"name": "Kaminholz Buche"})
+    assert client.get(f"/api/kisten/{k['code']}").json()["inhalt"] == "Kaminholz Buche"
+    # Ohne „inhalt“ bleibt alles wie bisher
+    g = client.post("/api/kisten", json={"laenge": 400, "breite": 300}).json()
+    assert g["inhalt"] == "" and g["sache"] is None and g["anzahl"] == 0
+    # Umgeräumt: dann ist es eine gewöhnliche (leere) Kiste
+    client.patch(f"/api/sachen/{k['sache']}", json={"kiste": g["code"]})
+    assert client.get(f"/api/kisten/{k['code']}").json()["inhalt"] == ""

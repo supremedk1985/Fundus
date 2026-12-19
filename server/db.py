@@ -158,6 +158,10 @@ def einrichten(erstpasswort: str | None) -> None:
                    "ebene INTEGER NOT NULL DEFAULT 0"):
         if spalte.split()[0] not in kspalten:
             V.execute(f"ALTER TABLE kisten ADD COLUMN {spalte}")
+    # Kiste für eine einzige Sache (19.12.2026, etwa Brennholz oder Malersachen): `einzeln` = id dieser Sache.
+    # Ihr Name ist der Inhalt der Kiste, so findet die Suche sie.
+    if "einzeln" not in kspalten:
+        V.execute("ALTER TABLE kisten ADD COLUMN einzeln INTEGER")
     # Eigene Tabelle, damit ein Raum auch ohne Kiste existiert und eine feste Reihenfolge hat.
     V.execute("CREATE TABLE IF NOT EXISTS raeume (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, "
               "nr INTEGER NOT NULL DEFAULT 0)")
