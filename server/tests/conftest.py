@@ -30,6 +30,21 @@ def client(monkeypatch):
         token = c.post("/api/anmelden", json={"passwort": "geheim123", "geraet": "test"}).json()["token"]
         c.headers["X-Token"] = token
         yield c
+        # Nach keinem Test darf eine Änderung offen stehen, auch nicht nach abgelehnten Anfragen (23.12.2026)
+        assert schreibsperre_frei(db.PFAD), "eine Anfrage hat die Datenbank gesperrt zurückgelassen"
+
+
+def schreibsperre_frei(pfad, warten_s=3) -> bool:
+    import sqlite3
+    v = sqlite3.connect(pfad, timeout=warten_s)
+    try:
+        v.execute("BEGIN IMMEDIATE")
+        v.execute("ROLLBACK")
+        return True
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        v.close()
 
 
 def jpeg(farbe=(200, 120, 40), groesse=(800, 600)) -> bytes:

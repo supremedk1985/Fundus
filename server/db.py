@@ -4,7 +4,7 @@ Liegt im Container unter /daten (FUNDUS_DATEN) -- diesen Ordner als Volume einh�
 und mitsichern.
 """
 from __future__ import annotations
-import hashlib, os, secrets, sqlite3, threading
+import functools, hashlib, os, secrets, sqlite3, threading
 from datetime import datetime, timezone
 
 DATEN = os.environ.get("FUNDUS_DATEN", "/daten")
@@ -116,8 +116,34 @@ class JeThread:
     def commit(self):
         self.v.commit()
 
+    def rollback(self):
+        self.v.rollback()
+
 
 V = JeThread()
+
+
+def ganz_oder_gar_nicht(f):
+    """Eine Anfrage gilt ganz oder gar nicht (23.12.2026).
+
+    Jeder Thread hat seine eigene Verbindung und lebt weiter, wenn eine Anfrage scheitert. Ohne diese Hülle blieb nach
+    einer abgelehnten Änderung (409, 422) alles offen, was sie vorher schon geschrieben hatte: Die Datenbank war für
+    alle anderen gesperrt („database is locked"), und die nächste Anfrage auf demselben Thread speicherte das
+    Abgelehnte mit ab. Sie gehört um den Endpunkt selbst, nicht in eine Middleware oder Abhängigkeit -- nur dort läuft
+    der Code sicher auf dem Thread, dem die Verbindung gehört."""
+    @functools.wraps(f)
+    def huelle(*a, **k):
+        if V.v.in_transaction:      # sollte nie vorkommen; sonst ginge der Rest einer fremden Anfrage in dieser auf
+            V.rollback()
+        try:
+            ergebnis = f(*a, **k)
+        except BaseException:
+            V.rollback()
+            raise
+        if V.v.in_transaction:      # ein vergessenes commit() hielte die Schreibsperre
+            V.commit()
+        return ergebnis
+    return huelle
 
 
 def einrichten(erstpasswort: str | None) -> None:

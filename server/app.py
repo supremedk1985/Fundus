@@ -16,18 +16,33 @@ Schalter (Umgebung):
 - DEMO=1          Demo-Server: Bilderkennung mit fester Beispielantwort, Schlüssel nicht änderbar
 """
 from __future__ import annotations
-import json, os, re, secrets, time, uuid
+import inspect, json, os, re, secrets, time, uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from PIL import Image, ImageOps
 
 import aufbereiten, db, erkennung, etikett, hauszugang, produktlink, suche, texte
 from db import V
 
+
+
+class GanzOderGarNicht(APIRoute):
+    """Jeder Endpunkt läuft in db.ganz_oder_gar_nicht: Scheitert er, bleibt nichts Halbes in der Datenbank."""
+
+    def __init__(self, path, endpoint, **k):
+        # Alle Endpunkte sind „def" und laufen im Thread-Pool. Ein „async def" teilte sich die Verbindung der
+        # Ereignisschleife mit anderen Anfragen, die Hülle nähme dann auch deren Änderungen zurück.
+        if inspect.iscoroutinefunction(endpoint):
+            raise TypeError(f"{endpoint.__name__}: Endpunkte bitte als „def“ schreiben, nicht als „async def“")
+        super().__init__(path, db.ganz_oder_gar_nicht(endpoint), **k)
+
+
 app = FastAPI(title="Fundus")
+app.router.route_class = GanzOderGarNicht
 HAUS = os.environ.get("HAUSFUNKTIONEN", "") == "1"
 if HAUS:
     # Das Küchen-Dashboard liegt auf Port 80 und fragt hier quer an -- erlaubt nur Seiten aus dem Heimnetz.
