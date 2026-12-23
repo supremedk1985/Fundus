@@ -218,6 +218,10 @@ def einrichten(erstpasswort: str | None) -> None:
     if not einstellung("anmeldungen_gleitend_seit"):
         V.execute("UPDATE anmeldungen SET zuletzt=?", (jetzt_iso(),))
         V.execute("INSERT INTO einstellungen (schluessel, wert) VALUES ('anmeldungen_gleitend_seit', ?)", (jetzt_iso(),))
+    # Code-Durchsicht vom 23.12.2026: Gelöschtes lässt sich 30 Tage zurückholen (die Fotos nur 7, so lange liegen sie als verwaist
+    # noch da), und jede Aufnahme trägt eine Kennung -- kommt nur die Antwort nicht an, legt der zweite Versuch nichts doppelt an.
+    V.execute("CREATE TABLE IF NOT EXISTS geloescht (id INTEGER PRIMARY KEY, daten TEXT NOT NULL, teile TEXT NOT NULL DEFAULT '[]', am TEXT NOT NULL)")
+    V.execute("CREATE TABLE IF NOT EXISTS kennungen (kennung TEXT PRIMARY KEY, sache_id INTEGER NOT NULL, am TEXT NOT NULL)")
     if erstpasswort and not V.execute("SELECT 1 FROM konto").fetchone():
         V.execute("INSERT INTO konto (id, passwort) VALUES (1, ?)", (streuwert(erstpasswort),))
     V.commit()

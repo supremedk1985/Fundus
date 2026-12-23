@@ -16,7 +16,7 @@ Schalter (Umgebung):
 - DEMO=1          Demo-Server: Bilderkennung mit fester Beispielantwort, Schlüssel nicht änderbar
 """
 from __future__ import annotations
-import inspect, json, os, re, secrets, time, uuid
+import hashlib, inspect, json, os, re, secrets, shutil, threading, time, uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
@@ -632,12 +632,42 @@ def foto_drehen(fid: str, daten: dict, x_token: str = Header(None)):
     pfade = [_fotopfad(fid), _fotopfad(fid, klein=True)]
     if not all(os.path.exists(p) for p in pfade):
         raise HTTPException(404, "Foto gibt es nicht")
-    for p in pfade:
-        with Image.open(p) as b:
-            # PIL dreht gegen den Uhrzeigersinn; „90" heißt hier: im Uhrzeigersinn, wie der Knopf in der App.
-            gedreht = b.rotate(-grad, expand=True)
-        gedreht.save(p, "JPEG", quality=88)
+    # Gerechnet wird immer vom ungedrehten Bild, das beim ersten Drehen beiseitegelegt wird (24.12.2026): Vorher speicherte jeder
+    # Dreh das schon gedrehte Bild noch einmal als JPEG, und die Qualität sank mit jedem Tipp. Wurde das Foto inzwischen anders
+    # bearbeitet (Prüfsumme passt nicht mehr), ist das jetzige das neue ungedrehte.
+    urbild, merker = os.path.join(_ordner("gedreht"), fid + ".jpg"), os.path.join(_ordner("gedreht"), fid + ".json")
+    try:
+        with open(merker, encoding="utf-8") as f:
+            stand = json.load(f)
+    except (OSError, ValueError):
+        stand = {}
+    if stand.get("summe") != _summe(pfade[0]) or not os.path.exists(urbild):
+        shutil.copyfile(pfade[0], urbild + ".neu")
+        os.replace(urbild + ".neu", urbild)
+        stand = {"grad": 0}
+    grad = (stand["grad"] + grad) % 360
+    with Image.open(urbild) as b:
+        # PIL dreht gegen den Uhrzeigersinn; „90" heißt hier: im Uhrzeigersinn, wie der Knopf in der App.
+        gedreht = b.rotate(-grad, expand=True)
+    with Image.open(pfade[1]) as k:
+        klein = max(k.size)
+    if grad == 0:
+        shutil.copyfile(urbild, pfade[0] + ".neu")
+    else:
+        gedreht.save(pfade[0] + ".neu", "JPEG", quality=92)
+    gedreht.thumbnail((klein, klein))
+    gedreht.save(pfade[1] + ".neu", "JPEG", quality=82)
+    for p in pfade:                       # erst daneben, dann tauschen: Ein Abbruch hinterließ sonst ein halbes Bild
+        os.replace(p + ".neu", p)
+    with open(merker + ".neu", "w", encoding="utf-8") as f:
+        json.dump({"grad": grad, "summe": _summe(pfade[0])}, f)
+    os.replace(merker + ".neu", merker)
     return {"id": fid, "fassung": int(os.path.getmtime(pfade[0]) * 1000)}
+
+
+def _summe(pfad: str) -> str:
+    with open(pfad, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
 
 
 def verwaiste_fotos_wegraeumen(tage: int = 7) -> int:
@@ -650,11 +680,15 @@ def verwaiste_fotos_wegraeumen(tage: int = 7) -> int:
             except OSError:
                 pass
         # Auch die Freistell-Maske des Fotos (Bilder optimieren) -- sie blieb sonst für immer liegen.
-        try:
-            os.remove(os.path.join(db.DATEN, "masken", z["id"] + ".png"))
-        except OSError:
-            pass
+        for rest in (("masken", ".png"), ("gedreht", ".jpg"), ("gedreht", ".json")):
+            try:
+                os.remove(os.path.join(db.DATEN, rest[0], z["id"] + rest[1]))
+            except OSError:
+                pass
         V.execute("DELETE FROM fotos WHERE id=?", (z["id"],))
+    monat = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec="seconds")
+    V.execute("DELETE FROM geloescht WHERE am < ?", (monat,))
+    V.execute("DELETE FROM kennungen WHERE am < ?", (monat,))
     V.commit()
     return len(alte)
 
@@ -1115,7 +1149,12 @@ def _foto_zuordnen(fid: str | None, sache_id: int) -> str | None:
 
 @app.post("/api/sachen")
 def sache_anlegen(daten: dict, x_token: str = Header(None)):
+    """Seit 24.12.2026 mit `kennung` (eine je Aufnahme, vergibt die App): Kam nur die Antwort nicht an, liefert der zweite Versuch
+    die schon angelegte Sache, statt sie doppelt anzulegen."""
     angemeldet(x_token)
+    schon = _kennung_bekannt(daten.get("kennung"))
+    if schon is not None:
+        return _sache_json(schon)
     kiste = _kiste(str(daten.get("kiste") or ""))
     f = _felder(daten, pflicht=True)
     jetzt = db.jetzt_iso()
@@ -1127,12 +1166,44 @@ def sache_anlegen(daten: dict, x_token: str = Header(None)):
         _fotos_setzen(cur.lastrowid, daten["fotos"])
     elif daten.get("foto"):
         _fotos_setzen(cur.lastrowid, [daten["foto"]])
+    _kennung_merken(daten.get("kennung"), cur.lastrowid)
     V.commit()
     # Einräumen am Fließband (03.11.2026): Zuschnitt und Farbe macht der Server danach von selbst -- Freistellen
     # NICHT (Daniel: „Das Freistellen darf nicht dazugehören"; 38-mal abgeschaltet, 9-mal nachgebessert).
     if daten.get("aufbereiten") and (_fotoliste(V.execute("SELECT * FROM sachen WHERE id=?", (cur.lastrowid,)).fetchone())):
         nach_dem_anlegen_aufbereiten(cur.lastrowid)
     return _sache_json(V.execute("SELECT * FROM sachen WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def _kennung(wert) -> str:
+    return wert if isinstance(wert, str) and re.fullmatch(r"[A-Za-z0-9-]{8,64}", wert) else ""
+
+
+def _kennung_bekannt(wert):
+    """Die Sache, die mit dieser Kennung schon angelegt oder ergänzt wurde, sonst None. Hält ab hier die Schreibsperre: Zwei gleiche
+    Anfragen zugleich sähen sonst beide „noch nicht da“."""
+    k = _kennung(wert)
+    if not k:
+        return None
+    V.execute("BEGIN IMMEDIATE")
+    z = V.execute("SELECT s.* FROM kennungen k JOIN sachen s ON s.id=k.sache_id WHERE k.kennung=?", (k,)).fetchone()
+    return z
+
+
+def _kennung_merken(wert, sid: int) -> None:
+    if _kennung(wert):
+        V.execute("INSERT OR REPLACE INTO kennungen (kennung, sache_id, am) VALUES (?,?,?)", (_kennung(wert), sid, db.jetzt_iso()))
+
+
+def menge_dazu(alt: str, dazu: str) -> str:
+    """Neue Menge, wenn `dazu` zu den vorhandenen gelegt wird -- wie Menge.addieren in der App: nur die erste Zahl ändert sich. Ohne Zahl
+    im neuen Text zählt es als eins; ein alter Text ohne Zahl („Rolle") galt als eins: „Rolle" + 1 → „2 Rolle"."""
+    n = _ERSTE_ZAHL.search(dazu or "")
+    n = int(n.group()) if n else 1
+    m = _ERSTE_ZAHL.search(alt or "")
+    if m:
+        return _menge_setzen(alt, int(m.group()) + n)
+    return f"{1 + n} {(alt or '').strip()}".strip()
 
 
 def _sache(sid: int):
@@ -1150,9 +1221,20 @@ def sache_lesen(sid: int, x_token: str = Header(None)):
 
 @app.patch("/api/sachen/{sid}")
 def sache_aendern(sid: int, daten: dict, x_token: str = Header(None)):
+    """`dazu` (seit 24.12.2026): So viel kommt dazu; addiert wird hier, mit dem Stand von jetzt. Vorher schickte die App die fertige
+    Zahl, gerechnet mit dem Stand beim Erkennen -- zwei Aufnahmen derselben Sache ergaben 4 statt 5 (Code-Durchsicht FA1)."""
     angemeldet(x_token)
+    if "dazu" in daten:
+        schon = _kennung_bekannt(daten.get("kennung"))
+        if schon is not None:
+            return _sache_json(schon)
+        if not V.v.in_transaction:
+            V.execute("BEGIN IMMEDIATE")           # lesen und schreiben ohne jemanden dazwischen
     s = _sache(sid)
     f = _felder(daten, pflicht=False)
+    if "dazu" in daten:
+        f["menge"] = menge_dazu(s["menge"], str(daten["dazu"] if daten["dazu"] is not None else ""))[:40]
+        _kennung_merken(daten.get("kennung"), sid)
     if "kiste" in daten:
         f["kiste_id"] = _kiste(str(daten["kiste"]))["id"]
     if "raus" in daten:
@@ -1186,7 +1268,11 @@ def sache_loeschen(sid: int, x_token: str = Header(None)):
 
 
 def _sache_entfernen(s) -> dict:
+    """Entfernt eine Sache; 30 Tage lang holt /zurueckholen sie wieder (24.12.2026)."""
     sid = s["id"]
+    teile = [z["id"] for z in V.execute("SELECT id FROM projekt_teile WHERE sache_id=?", (sid,)).fetchall()]
+    V.execute("INSERT OR REPLACE INTO geloescht (id, daten, teile, am) VALUES (?,?,?,?)",
+              (sid, json.dumps(dict(s), ensure_ascii=False), json.dumps(teile), db.jetzt_iso()))
     V.execute("DELETE FROM sachen WHERE id=?", (sid,))
     # In Stücklisten bleibt das Teil stehen -- mit dem Namen der Sache als Text, nur ohne Verweis.
     V.execute("UPDATE projekt_teile SET text=CASE WHEN text='' THEN ? ELSE text END, sache_id=NULL WHERE sache_id=?",
@@ -1195,6 +1281,32 @@ def _sache_entfernen(s) -> dict:
     V.execute("UPDATE fotos SET sache_id=NULL WHERE sache_id=?", (sid,))
     V.commit()
     return {"ok": True, "name": s["name"]}
+
+
+@app.post("/api/sachen/{sid}/zurueckholen")
+def sache_zurueckholen(sid: int, x_token: str = Header(None)):
+    """Eine gelöschte Sache wieder in ihre Kiste legen, mit Fotos und Stücklisten. Fotos, die inzwischen weggeräumt sind, fehlen."""
+    angemeldet(x_token)
+    z = V.execute("SELECT * FROM geloescht WHERE id=?", (sid,)).fetchone()
+    if not z:
+        raise HTTPException(404, "Diese Sache lässt sich nicht mehr zurückholen")
+    d = json.loads(z["daten"])
+    if V.execute("SELECT 1 FROM sachen WHERE id=?", (sid,)).fetchone():
+        raise HTTPException(409, "Die Sache ist schon wieder da")
+    if not V.execute("SELECT 1 FROM kisten WHERE id=?", (d["kiste_id"],)).fetchone():
+        raise HTTPException(409, "Die Kiste, in der sie lag, gibt es nicht mehr")
+    spalten = [s["name"] for s in V.execute("PRAGMA table_info(sachen)").fetchall() if s["name"] in d]
+    V.execute(f"INSERT INTO sachen ({', '.join(spalten)}) VALUES ({', '.join('?' * len(spalten))})", [d[s] for s in spalten])
+    try:
+        fotos = json.loads(d.get("fotos") or "[]")
+    except ValueError:
+        fotos = []
+    _fotos_setzen(sid, [f for f in fotos if V.execute("SELECT 1 FROM fotos WHERE id=? AND sache_id IS NULL", (f,)).fetchone()])
+    for teil in json.loads(z["teile"]):
+        V.execute("UPDATE projekt_teile SET sache_id=? WHERE id=? AND sache_id IS NULL", (sid, teil))
+    V.execute("DELETE FROM geloescht WHERE id=?", (sid,))
+    V.commit()
+    return _sache_json(_sache(sid))
 
 
 def _suchen(anfrage: str) -> list[tuple[float, dict]]:
@@ -1501,12 +1613,21 @@ def _leer(menge: str | None) -> bool:
     return bool(m) and int(m.group()) == 0
 
 
+_gezaehlt = threading.local()
+
+
 def _anzahl_je_kiste() -> dict[int, int]:
-    """Sachen je Kiste -- OHNE die aufgebrauchten, die liegen nicht mehr drin."""
+    """Sachen je Kiste -- OHNE die aufgebrauchten, die liegen nicht mehr drin. Katalog und Suche fragen für jede Sache nach ihrer Kiste:
+    Gezählt wird deshalb nur neu, wenn sich etwas geändert hat (24.12.2026, Code-Durchsicht FU3). total_changes sieht die eigenen
+    Änderungen dieses Threads, data_version die der anderen."""
+    stand = (db.PFAD, V.v.total_changes, V.execute("PRAGMA data_version").fetchone()[0])
+    if getattr(_gezaehlt, "stand", None) == stand:
+        return _gezaehlt.zahlen
     zahlen: dict[int, int] = {}
     for z in V.execute("SELECT kiste_id, menge FROM sachen").fetchall():
         if not _leer(z["menge"]):
             zahlen[z["kiste_id"]] = zahlen.get(z["kiste_id"], 0) + 1
+    _gezaehlt.stand, _gezaehlt.zahlen = stand, zahlen
     return zahlen
 
 
@@ -1803,6 +1924,7 @@ def zusammenlegen(daten: dict, x_token: str = Header(None)):
         raise HTTPException(422, "Es fehlen Gruppe oder Sachen")
     z = _sache(ziel)
     q = [_sache(i) for i in quellen]
+    _sicherung("zusammenlegen")            # löscht mehrere Einträge auf einmal (24.12.2026, Code-Durchsicht FU4)
     alle = [z] + q
     fotos = list(dict.fromkeys(f for s in alle for f in _fotoliste(s)))[:MAX_FOTOS]
     woerter = sorted({w for s in alle for w in json.loads(s["woerter"] or "[]")})[:30]
@@ -1832,6 +1954,9 @@ ARTEN_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["a
                                                         "ids": {"type": "array", "items": {"type": "integer"}}}}}}}
 
 
+SICHERUNGEN_HOECHSTENS = 20
+
+
 def _sicherung(anlass: str) -> str:
     """Kopie der Datenbank vor einer Massenänderung, nach data/sicherungen (sqlite-Backup, auch mit WAL richtig)."""
     import sqlite3
@@ -1840,6 +1965,8 @@ def _sicherung(anlass: str) -> str:
     ziel = os.path.join(ordner, f"fundus-vor-{anlass}-{datetime.now():%Y%m%d-%H%M%S}.sqlite3")
     with sqlite3.connect(ziel) as kopie:
         V.v.backup(kopie)
+    for alt in sorted((os.path.join(ordner, n) for n in os.listdir(ordner)), key=os.path.getmtime)[:-SICHERUNGEN_HOECHSTENS]:
+        os.remove(alt)
     return os.path.basename(ziel)
 
 
