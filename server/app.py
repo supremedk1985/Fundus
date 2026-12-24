@@ -1280,7 +1280,8 @@ def _sache_entfernen(s) -> dict:
     # Das Foto bleibt eine Woche als verwaist liegen und verschwindet dann von selbst.
     V.execute("UPDATE fotos SET sache_id=NULL WHERE sache_id=?", (sid,))
     V.commit()
-    return {"ok": True, "name": s["name"]}
+    # „zurueckholbar" (in Tagen) sagt der App, dass sie „Rückgängig" anbieten darf; ältere Server nennen es nicht
+    return {"ok": True, "name": s["name"], "zurueckholbar": 30}
 
 
 @app.post("/api/sachen/{sid}/zurueckholen")

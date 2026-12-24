@@ -483,7 +483,7 @@ def test_aufgebraucht_zaehlt_nicht_und_kueche_darf_nur_leeres_entfernen(client):
     assert kiste["anzahl"] == 2 and len(kiste["sachen"]) == 3
     client.headers.pop("X-Token")
     # „Weg damit"
-    assert client.post(url(riegel, "entfernen")).json() == {"ok": True, "name": "RAM-Riegel"}
+    assert client.post(url(riegel, "entfernen")).json() == {"ok": True, "name": "RAM-Riegel", "zurueckholbar": 30}
     assert client.post(url(riegel, "entfernen")).status_code == 404
     assert len(client.get("/api/kachel/fundus").json()["sachen"]) == 2
 
